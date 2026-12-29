@@ -10410,24 +10410,37 @@ if(alt)try{let y=new Uint8ClampedArray(w*h);for(let j=0,i=0;j<y.length;j++,i+=4)
 return new ZXing.QRCodeReader().decode(new ZXing.BinaryBitmap(new ZXing.HybridBinarizer(new ZXing.RGBLuminanceSource(y,w,h)))).getText()}catch{}
 try{return jsQR(d,w,h)?.data}catch{return ''}}
 function crop(c,ratio){let n=Math.round(Math.min(c.width,c.height)*ratio),o=document.createElement('canvas');o.width=o.height=Math.min(950,Math.max(550,n));o.getContext('2d').drawImage(c,(c.width-n)/2,(c.height-n)/2,n,n,0,0,o.width,o.height);return o}
+function contrast(c){let g=c.getContext('2d'),w=c.width,h=c.height,d=g.getImageData(0,0,w,h),p=d.data,mn=255,mx=0;for(let i=0;i<p.length;i+=4){let y=(p[i]+2*p[i+1]+p[i+2])>>2;if(y<mn)mn=y;if(y>mx)mx=y}let k=mx>mn?255/(mx-mn):1;for(let i=0;i<p.length;i+=4){let y=Math.max(0,Math.min(255,((p[i]+2*p[i+1]+p[i+2])>>2)-mn)*k)|0;p[i]=p[i+1]=p[i+2]=y}g.putImageData(d,0,0);return c}
+let bd=null;try{if('BarcodeDetector' in window)bd=new BarcodeDetector({formats:['qr_code']})}catch{bd=null}
 let tries=0
-function scan(c,live=false){
-let text=''
-if(live){tries++;text=decode(tries%4===0?c:crop(c,tries%3===0?.52:.92),tries%2===1||tries%4===0)}
-else text=decode(c,true)||decode(c,false)||decode(crop(c,.85),true)||decode(crop(c,.5),true)
+let bdTry=false,scanBusy=false
+async function bdScan(c){if(!bd)return '';try{let r=await bd.detect(c);return r.length?r[0].rawValue:''}catch{return ''}}
+async function scan(c,live=false){
+scanBusy=true;try{
+let text=await bdScan(c)
+if(!text){
+if(live){tries++
+let r=tries%4
+if(r===0)text=decode(contrast(crop(c,.7)),true)||decode(crop(c,.92),false)
+else if(r===1)text=decode(crop(c,.92),true)||decode(c,false)
+else if(r===2)text=decode(crop(c,.5),true)||decode(contrast(crop(c,.92)),false)
+else text=decode(c,false)||decode(contrast(crop(c,.5)),true)}
+else text=decode(c,true)||decode(c,false)||decode(contrast(crop(c,.85)),true)||decode(crop(c,.5),true)||decode(contrast(crop(c,.6)),false)||decode(crop(c,.3),true)}
 if(!text){if(live&&tries%10===0)say('Chưa thấy QR. Giữ trọn thẻ trong hình để tự đọc chữ…');return false}
 let a=parseQR(text)
 if(!a){say('Đã thấy QR nhưng chưa hỗ trợ cấu trúc này. Chụp toàn bộ mặt có thông tin để đọc OCR.');return true}
 stop();if(!merge(a,'QR'))return true;found=true;if(live)showResult();say(a[1]&&a[2]&&a[4]?'Đã đọc QR. Đối chiếu với thẻ trước khi lưu.':'Đã đọc một phần QR. Hãy kiểm tra và bổ sung các mục còn thiếu.');return true}
+finally{scanBusy=false}}
 async function start(device){
 if(!attach())return;let id=seq;tries=0;found=false;say('Đang mở camera…')
-try{let st=await navigator.mediaDevices.getUserMedia({video:{...(device?{deviceId:{exact:device}}:{facingMode:{ideal:'environment'}}),width:{ideal:1920},height:{ideal:1080}}})
+try{let st=await navigator.mediaDevices.getUserMedia({video:{...(device?{deviceId:{exact:device}}:{facingMode:{ideal:'environment'}}),width:{ideal:2560},height:{ideal:1440}}})
 if(id!==seq)return st.getTracks().forEach(t=>t.stop())
 stream=st;v.srcObject=st;v.hidden=false;$('idle').hidden=true;await v.play();if(id!==seq||stream!==st)return
 let track=st.getVideoTracks()[0];if(track.getCapabilities?.().focusMode?.includes('continuous'))track.applyConstraints({advanced:[{focusMode:'continuous'}]}).catch(()=>{})
+let caps=track.getCapabilities?.();if(caps?.zoom&&caps.zoom.min<caps.zoom.max){let z=caps.zoom.min+(caps.zoom.max-caps.zoom.min)*.25;track.applyConstraints({advanced:[{zoom:z}]}).catch(()=>{})}
 navigator.mediaDevices.enumerateDevices().then(all=>{if(st!==stream)return;let cams=$('cams');cams.replaceChildren();all.filter(d=>d.kind==='videoinput').forEach((d,i)=>cams.add(new Option(d.label||'Camera '+(i+1),d.deviceId)));cams.value=track.getSettings().deviceId;cams.hidden=cams.length<2}).catch(()=>{})
 $('target').hidden=false;$('cam').textContent='Dừng camera';say('Giữ trọn thẻ nằm ngang trong hình. Tự chụp sau 7 giây nếu chưa đọc được QR.');autoTimer=setTimeout(()=>{if(stream===st&&seq===id)capture()},7000)
-loop=setInterval(()=>{if(v.videoWidth&&v.readyState>=2)scan(frame(v),true)},320)
+loop=setInterval(()=>{if(v.videoWidth&&v.readyState>=2&&!scanBusy)scan(frame(v),true)},200)
 }catch{if(id===seq){stop();say('Không mở được camera trực tiếp. Bấm Chụp ảnh để dùng camera điện thoại hoặc Chọn ảnh từ thư viện.')}}}
 $('cams').onchange=e=>start(e.target.value)
 $('cam').onclick=()=>stream?stop():start($('cams').value)
@@ -10436,7 +10449,7 @@ function capture(){if(!v.videoWidth){stop();say('Camera chưa có hình. Hãy d�
 let id=seq,c=frame(v);stop();say('Đang xử lý khung hình…');c.toBlob(b=>{if(id!==seq)return;if(b)load(b,true);else say('Không chụp được. Hãy chọn ảnh từ thư viện.')},'image/jpeg',.97)}
 $('snap').onclick=()=>stream?capture():$('photo').click()
 for(let k of ['file','photo'])$(k).onchange=e=>{let f=e.target.files[0];e.target.value='';if(f)load(f)}
-async function load(f,captured=false){if(!captured&&!attach())return;found=false;let id=seq;progress(true);pic.src=url=URL.createObjectURL(f);try{await pic.decode();if(seq!==id)return;pic.hidden=false;$('idle').hidden=true;blocked=false;progress(false);scan(frame(pic));if(!blocked){if(found){$('ocrBtn').hidden=false;showResult()}else await ocr()}}catch{if(id===seq)progress(false);if(id===seq)say('Hãy chọn ảnh JPG hoặc PNG rõ nét.')}}
+async function load(f,captured=false){if(!captured&&!attach())return;found=false;let id=seq;progress(true);pic.src=url=URL.createObjectURL(f);try{await pic.decode();if(seq!==id)return;pic.hidden=false;$('idle').hidden=true;blocked=false;progress(false);await scan(frame(pic));if(!blocked){if(found){$('ocrBtn').hidden=false;showResult()}else await ocr()}}catch{if(id===seq)progress(false);if(id===seq)say('Hãy chọn ảnh JPG hoặc PNG rõ nét.')}}
 
 let side=0,reading=false,blocked=false,notes=['','']
 const sources=fields.map(i=>{let t=document.createElement('small');i.after(t);i.placeholder='Chưa có';i.oninput=()=>{t.textContent='Nhập tay';stats()};return t})
